@@ -1,0 +1,38 @@
+cmake_minimum_required(VERSION 3.20)
+set(CMAKE_OSX_ARCHITECTURES arm64)
+project(Flect VERSION 0.1.0 LANGUAGES CXX)
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+add_library(flect STATIC src/stretch.cpp src/stream.cpp)
+add_library(Flect::flect ALIAS flect)
+target_compile_features(flect PRIVATE cxx_std_20 PUBLIC cxx_std_14)
+target_compile_options(flect PRIVATE -Wall -Wextra -Wpedantic)
+target_include_directories(flect PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+target_link_libraries(flect PRIVATE "-framework Accelerate")
+
+set(config_dir "${CMAKE_INSTALL_LIBDIR}/cmake/Flect")
+install(TARGETS flect EXPORT FlectTargets ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+install(FILES include/flect.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+install(EXPORT FlectTargets NAMESPACE Flect:: FILE FlectConfig.cmake DESTINATION "${config_dir}")
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/FlectConfigVersion.cmake"
+    COMPATIBILITY SameMinorVersion)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/FlectConfigVersion.cmake" DESTINATION "${config_dir}")
+
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    set(CMAKE_CXX_STANDARD 20)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    add_compile_options(-Wall -Wextra -Wpedantic)
+    add_executable(flect_cli src/main.cpp)
+    set_target_properties(flect_cli PROPERTIES OUTPUT_NAME flect)
+    target_link_libraries(flect_cli PRIVATE flect "-framework AudioToolbox" "-framework CoreFoundation")
+    include(CTest)
+    if(BUILD_TESTING)
+        add_executable(check_engine tests/check.cpp)
+        target_link_libraries(check_engine PRIVATE flect)
+        add_test(NAME engine COMMAND check_engine)
+        add_test(NAME stream COMMAND check_engine stream)
+    endif()
+endif()

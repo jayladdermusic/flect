@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+set(CMAKE_OSX_ARCHITECTURES arm64)
+project(Player LANGUAGES CXX)
+find_package(Flect CONFIG REQUIRED)
+add_executable(player main.cpp)
+target_compile_features(player PRIVATE cxx_std_17)
+target_link_libraries(player PRIVATE Flect::flect)

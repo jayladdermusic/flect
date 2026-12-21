@@ -1,0 +1,6 @@
+/build*/
+*.wav
+*.mp3
+.DS_Store
+__pycache__/
+/.local/
