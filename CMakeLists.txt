@@ -16,6 +16,7 @@ target_link_libraries(flect PRIVATE "-framework Accelerate")
 set(config_dir "${CMAKE_INSTALL_LIBDIR}/cmake/Flect")
 install(TARGETS flect EXPORT FlectTargets ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
 install(FILES include/flect.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/Flect")
 install(EXPORT FlectTargets NAMESPACE Flect:: FILE FlectConfig.cmake DESTINATION "${config_dir}")
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/FlectConfigVersion.cmake"
     COMPATIBILITY SameMinorVersion)

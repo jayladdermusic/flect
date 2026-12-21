@@ -146,3 +146,7 @@ For a pitch shift of `s` semitones, the engine first stretches by the duration m
 ## Limits
 
 Dense percussion can still smear. Pitch changes move vocal formants. The offline renderer can examine the whole file, choose a window and adjust gain across the entire recording. Streaming uses a fixed window and local gain control, so the results can differ. The automated tests use generated signals.
+
+## License
+
+Flect is licensed under the [Apache License, Version 2.0](LICENSE).
