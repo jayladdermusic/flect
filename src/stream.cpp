@@ -75,11 +75,14 @@ struct Energy {
 struct Detector {
     int ms;
     double rate;
+    bool live = false;
     std::array<Energy, 64> history{};
     std::array<Hit, 32> hits{};
     size_t count = 0;
+    double lastClick = 0;
 
-    // Evaluate each millisecond after the following bass cycles arrive.
+    // Live splits strong edges after six blocks, once the four-millisecond
+    // taper and smoothing kernel fit. Refine the hold when the bass arrives.
     void push(const Audio& audio, Index at, Index t, const std::vector<Position>& times) {
         const Index block = t/ms;
         auto& current = history[block%64];
@@ -89,8 +92,14 @@ struct Detector {
             current.full += s*s;
             current.high += d*d;
         }
-        if (t%ms != ms-1 || block < 27) return;
-        Index i = block-27;
+        const int lag = live ? 5 : 27;
+        if (t%ms != ms-1 || block < lag) return;
+        if (live && count) {
+            auto& last = hits[(count-1)%hits.size()];
+            if (block-last.x/ms == 27)
+                last.kick = isKick(audio,at-(t-last.x),rate,false,lastClick);
+        }
+        Index i = block-lag;
         Index first = i*ms;
         if (count && first-hits[(count-1)%hits.size()].x < 21*ms) return;
         auto level = [&](int offset) { return history[(i+offset+64)%64]; };
@@ -119,20 +128,23 @@ struct Detector {
         }
         if (now.full+level(1).full+level(2).full < 1.38*prior.full) wide = 0;
         if (now.high+level(1).high+level(2).high < 1.38*prior.high) bright = 0;
-        const Index start = at-(t-first);
-        const Index edge = steepestEdge(audio, start, start+ms);
         bool strong = std::max(bright,wide) >= (crisp ? 2.15 : 2.85);
         if (!strong) {
-            if (now.high < peak.high) return;
+            if (live || now.high < peak.high) return;
             double tail = 0;
             for (int j = 7; j < 17; ++j) tail += level(j).high;
             if (now.high*4 < tail) return;
         }
-        bool kick = isKick(audio, edge, rate, !strong);
+        const Index start = at-(t-first);
+        const Index edge = steepestEdge(audio, start, start+ms);
+        bool kick = !live && isKick(audio, edge, rate, !strong);
         if (!strong && !kick) return;
         double high = now.high+level(1).high+level(2).high;
         double full = now.full+level(1).full+level(2).full;
         if (!kick && high < .004*full && std::max(bright,wide) < 6) return;
+        // split() removes the click from the analysis ring before the
+        // bass check. Only the most recent hit still needs classification.
+        if (live) lastClick = clickEnergy(audio,edge,ms);
         Index x = first+edge-start;
         hits[count++ % hits.size()] = {x, times[x % times.size()].middle, kick,
                                      std::clamp(1.0-3*peak.full/now.full,0.0,1.0)};
@@ -194,6 +206,11 @@ int bufferLength(double rate, int half, int radius, int maxStride, int peakFrame
     return analysis + maxStride*wing + (maxStride/2)*peakFrames;
 }
 
+// The real FFT packs pairs of consecutive samples.
+int evenFrames(double frames) {
+    return 2*std::lround(frames/2);
+}
+
 struct Ramp {
     double value, target, step = 0;
     int left = 0;
@@ -217,8 +234,10 @@ struct Ramp {
 struct Stream::State {
     double rate;
     PeakGuard peaks;
-    // maxStride bounds input frames per intermediate sample. The input
-    // ring keeps one lookahead behind the read head and one ahead of it.
+    const bool live;
+    // Number of input frames required from the analysis centre onward.
+    const int future;
+    // maxStride bounds input frames per intermediate sample.
     const int maxStride, hop, radius, delay, size, span;
     Audio source, mixed, bursts;
     Buffer taper;
@@ -238,15 +257,33 @@ struct Stream::State {
 
     State(double rate, unsigned channels, Settings initial, StreamMode mode, int order, Lookahead lookahead)
         : rate(rate), peaks(std::lround(.001*rate)),
-          maxStride(mode == StreamMode::PitchOnly ? 2 : 8),
-          hop(1 << (order-(mode == StreamMode::Sustained ? 7 : 5))), radius(2*hop),
-          delay(bufferLength(rate,1 << (order-1),radius,maxStride,int(peaks.samples.size()),lookahead)),
-          size(std::bit_ceil(unsigned(2*delay+1))), span(std::max(16*hop,256)),
+          live(mode == StreamMode::Live),
+          future(live ? evenFrames(.0195*rate) : 1 << (order-1)),
+          maxStride(live || mode == StreamMode::PitchOnly ? 2 : 8),
+          hop(live ? evenFrames(.0018*rate) : 1 << (order-(mode == StreamMode::Sustained ? 7 : 5))),
+          radius(2*hop),
+          // A downward octave needs two input frames per intermediate frame.
+          // At low sample rates the fixed interpolation radius can exceed the budget.
+          delay(live ? std::max(int(std::lround(.030*rate)),
+                                future+2*(radius+Interpolator::radius+2)+int(peaks.samples.size()))
+                     : bufferLength(rate,1 << (order-1),radius,maxStride,int(peaks.samples.size()),lookahead)),
+          // Live retains the past half-window even when it exceeds the delay.
+          size(live ? 2*(1 << order) : std::bit_ceil(unsigned(2*delay+1))),
+          span(live ? 16*hop : std::max(16*hop,256)),
           source(channels, Buffer(3*size)), mixed(channels, Buffer(2*span)),
           bursts(channels, Buffer(size)), taper(int(std::ceil(rate*.004))),
-          times(size), detector{int(std::lround(.001*rate)),rate},
+          times(size), detector{int(std::lround(.001*rate)),rate,live},
           view(channels,order,(1 << (order-1))+3), upper(view,radius,rate), blend(2*radius),
           power(view.n/2+1), prior(power.size()), boundaries(power.size()), target(initial) {
+        if (live) {
+            // Keep the long history but give recent cycles more weight.
+            // UpperWindow applies its additional taper to the high band.
+            const int half = view.n/2;
+            for (int j = 0; j < half; ++j) {
+                view.window[j] = std::pow(view.window[j],2.2);
+                view.window[half+j] = j < future ? .5+.5*cos(pi*j/future) : 0;
+            }
+        }
         for (int j = -radius; j < radius; ++j)
             blend[j+radius] = (.25+.25*cos(pi*j/radius))/(view.n*view.window[view.n/2+j]);
         for (size_t j = 0; j < taper.size(); ++j)
@@ -268,7 +305,7 @@ struct Stream::State {
     void reset() {
         for (auto& channel : source) std::fill(channel.begin(),channel.end(),0);
         for (auto& channel : mixed) std::fill(channel.begin(),channel.end(),0);
-        detector = {detector.ms,rate};
+        detector = {detector.ms,rate,live};
         previous.clear();
         duration = {target.duration,target.duration};
         double step = std::exp2(target.semitones/12);
@@ -387,13 +424,16 @@ struct Stream::State {
     // doubles the forward spectrum and stores Nyquist in the DC pair.
     void analyze(int start, bool narrow) {
         const int half = view.n/2;
+        const int pairs = (half+future)/2;
         for (size_t c = 0; c < source.size(); ++c) {
             auto& s = view.spectra[c];
             const float* samples = source[c].data()+start;
-            for (int k = 0; k < half; ++k) {
+            for (int k = 0; k < pairs; ++k) {
                 s.real[k] = double(samples[2*k])*view.window[2*k];
                 s.imag[k] = double(samples[2*k+1])*view.window[2*k+1];
             }
+            std::fill(s.real.begin()+pairs,s.real.begin()+half,0);
+            std::fill(s.imag.begin()+pairs,s.imag.begin()+half,0);
             DSPDoubleSplitComplex z{s.real.data(),s.imag.data()};
             vDSP_fft_zripD(view.transform.setup,&z,1,view.transform.order,FFT_FORWARD);
             s.real[half] = s.imag[0];
@@ -437,7 +477,7 @@ struct Stream::State {
         int half = view.n/2;
         // A rapid ramp can cross a hit at a different ratio from its
         // onset. Never read beyond the newest complete analysis window.
-        Index x = std::min(map(centre,ratio,dry,now.crisp),input-half);
+        Index x = std::min(map(centre,ratio,dry,now.crisp),input-future);
         // A split can leave a low-band tail in an otherwise silent window.
         if (x-half > lastSignal+Index(taper.size())) {
             previous.clear();
@@ -454,7 +494,9 @@ struct Stream::State {
         partition(power,regions,boundaries);
         if (dry < 1) {
             transfer(previous,regions,prior,power,tau*(hop-(x-lastX))/view.n);
-            alignOvertones(regions,rate/view.n);
+            // Reject faint sidelobes as candidate fundamentals in the
+            // asymmetric window, especially for isolated high notes.
+            alignOvertones(regions,rate/view.n,live ? .01*peak : 0);
             if (source.size() == 2) rotate<2>(dry);
             else rotate<1>(dry);
         }
@@ -571,10 +613,13 @@ Stream::Stream(double rate, unsigned channels, Settings initial, StreamMode mode
 Stream::Stream(double rate, unsigned channels, Settings initial, StreamMode mode, Lookahead lookahead) {
     if (lookahead != Lookahead::Reduced && lookahead != Lookahead::Original)
         throw std::invalid_argument("Invalid Flect lookahead");
-    if (mode != StreamMode::PitchOnly && mode != StreamMode::Standard && mode != StreamMode::Sustained)
+    if (mode != StreamMode::PitchOnly && mode != StreamMode::Standard && mode != StreamMode::Sustained
+        && mode != StreamMode::Live)
         throw std::invalid_argument("Invalid Flect stream mode");
     if (!(rate >= 8000 && rate <= 192000) || channels < 1 || channels > 2 || !valid(initial))
         throw std::invalid_argument("Invalid Flect stream configuration");
+    if (mode == StreamMode::Live && initial.duration != 1)
+        throw std::invalid_argument("Live requires duration 1");
     if (mode == StreamMode::PitchOnly && initial.duration != 1)
         throw std::invalid_argument("PitchOnly requires duration 1");
     int order = std::lround(std::log2(rate*.085));

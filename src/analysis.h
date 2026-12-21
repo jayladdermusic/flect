@@ -18,13 +18,25 @@ using Rotation = std::complex<double>;
 constexpr double pi = std::numbers::pi;
 constexpr double tau = 2 * pi;
 
+inline double clickEnergy(const Audio& source, Index at, Index ms) {
+    double sum = 0;
+    for (const auto& channel : source)
+        for (Index i = at-ms; i < at+3*ms; ++i) {
+            double d = channel[i] - channel[i-1];
+            sum += d*d;
+        }
+    return sum;
+}
+
 // Look for a short bright edge followed by a rise in bass energy. Measuring
 // the two separately avoids treating every consonant as a kick.
-inline bool isKick(const Audio& source, Index at, double rate, bool strict = false) {
+inline bool isKick(const Audio& source, Index at, double rate, bool strict = false,
+                   std::optional<double> savedClick = {}) {
     const Index ms = std::lround(0.001*rate);
     const Index start = at-24*ms, end = at+26*ms;
     if (start < 1 || end >= Index(source[0].size())) return false;
-    double click = 0, tail = 0, before = 0, low = 0, full = 0;
+    const double click = savedClick ? *savedClick : clickEnergy(source,at,ms);
+    double tail = 0, before = 0, low = 0, full = 0;
     const Index width = 2*ms;
     for (const auto& channel : source) {
         double moving = 0;
@@ -34,10 +46,6 @@ inline bool isKick(const Audio& source, Index at, double rate, bool strict = fal
             if (i >= start+width) moving -= channel[i-width];
             double smooth = moving/width;
             if (i >= start+width && i < at-4*ms) before += smooth*smooth;
-            if (i >= at-ms && i < at+3*ms) {
-                double d = sample-channel[i-1];
-                click += d*d;
-            }
             if (i >= at+12*ms) {
                 double d = sample-channel[i-1];
                 tail += d*d;
@@ -189,7 +197,7 @@ inline void transfer(const Regions& old, Regions& now, const Buffer& prior, cons
 
 // When a note has a clear fundamental, let nearby overtones share
 // some of its phase correction. Leave unrelated notes independent.
-inline void alignOvertones(Regions& regions, double binHz) {
+inline void alignOvertones(Regions& regions, double binHz, double minPower = 0) {
     const Region* root = nullptr;
     for (const auto& r : regions) {
         const double hz = r.centre*binHz;
@@ -197,7 +205,7 @@ inline void alignOvertones(Regions& regions, double binHz) {
         if (hz >= 112 && r.power > 1e-20 && (!root || root->power < r.power))
             root = &r;
     }
-    if (!root) return;
+    if (!root || root->power < minPower) return;
     // A single coincident partial cannot establish a harmonic series.
     double support = 0;
     for (const auto& r : regions) {

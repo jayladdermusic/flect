@@ -53,10 +53,10 @@ Audio renderAudio(const Audio& source, int rate, flect::Settings settings = {},
     return result;
 }
 
-void live() {
+void live(flect::StreamMode mode) {
     constexpr size_t block = 113;
-    flect::Stream stream(48000,1,{},flect::StreamMode::PitchOnly);
-    require(!stream.setSettings({.8,0}), "PitchOnly accepted a duration change");
+    flect::Stream stream(48000,1,{},mode);
+    require(!stream.setSettings({.8,0}), "Fixed-rate stream accepted a duration change");
     std::array<float,block> samples{}, result{};
     const float* in = samples.data();
     float* out = result.data();
@@ -95,6 +95,44 @@ double amplitude(const std::vector<float>& audio, double hz, double rate) {
     for (size_t i = trim; i < audio.size()-trim; ++i)
         sum += double(audio[i]) * std::polar(1.0, -tau * hz * i / rate);
     return 2 * std::abs(sum) / (audio.size()-2*trim);
+}
+
+void monitor() {
+    constexpr int rate = 48000;
+    const auto mode = flect::StreamMode::Live;
+    flect::Stream stream(rate,1,{1,4},mode);
+    require(stream.latency() == 1440, "Unexpected monitoring delay");
+    // Run an impulse through single-frame callbacks, including startup.
+    // The sample peak should reach the host at the reported delay.
+    constexpr int hit = 17323;
+    float sample = 0, result = 0;
+    const float* in = &sample;
+    float* out = &result;
+    size_t peakAt = 0;
+    float peak = 0;
+    for (size_t t = 0; t < rate; ++t) {
+        sample = t == hit ? .7f : 0;
+        auto n = stream.process(&in,1,&out,1);
+        require(n.consumed == 1 && n.produced == (t >= stream.latency()), "Incorrect startup");
+        if (!n.produced) continue;
+        auto distance = std::abs(int(t)-int(stream.latency())-hit);
+        if (std::abs(result) > peak) {
+            peakAt = t;
+            peak = std::abs(result);
+        }
+        if (distance > 96) require(std::abs(result) < .0001f, "Echo around live attack");
+    }
+    require(peakAt == hit+stream.latency() && peak > .4f, "Displaced live attack");
+    // A weak sidelobe must not pull a sustained upper note off pitch.
+    Audio tone(2, std::vector<float>(rate));
+    for (int i = 0; i < rate; ++i) {
+        tone[0][i] = .2*std::sin(tau*1003*i/rate);
+        tone[1][i] = -tone[0][i];
+    }
+    auto shifted = renderAudio(tone,rate,{1,-4},mode);
+    require(amplitude(shifted[0],1003*std::exp2(-4./12),rate) > .19, "Live pitch drift");
+    for (int i = 0; i < rate; ++i)
+        require(std::abs(shifted[0][i]+shifted[1][i]) < 1e-6, "Live stereo cancellation lost");
 }
 
 void notes() {
@@ -239,7 +277,11 @@ void aliasing() {
 int main(int argc, char** argv) {
     try {
         streaming = argc == 2 && std::string_view(argv[1]) == "stream";
-        if (streaming) live();
+        if (streaming) {
+            live(flect::StreamMode::PitchOnly);
+            live(flect::StreamMode::Live);
+            monitor();
+        }
         notes();
         vibrato(8, flect::Slowdown::Smooth);
         vibrato(21, flect::Slowdown::Crisp);

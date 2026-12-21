@@ -64,26 +64,35 @@ flect::Frames processStereo(const float* left, const float* right, std::size_t f
 
 ### Live pitch and playback speed
 
-For live input, construct `flect::Stream live(48000, 2, {1, 4}, flect::StreamMode::PitchOnly)`. Give each call equal input and output frame counts. During startup put silence **before** the returned samples. After startup, each block produces exactly as many frames as it consumes. Report `latency()` to the host. The example runs both playback and live callbacks in memory without opening an audio device.
+For lower monitoring delay, select `Live` when you construct the stream.
+
+```cpp
+flect::Stream live(48000, 2, {1, 4}, flect::StreamMode::Live);
+```
+
+Give each call equal input and output frame counts. During startup put silence **before** the returned samples. After startup, each block produces exactly as many frames as it consumes. Report `latency()` to the host. The example runs both playback and live callbacks in memory without opening an audio device.
 
 At 48 kHz, a duration of 1.5 needs 32,000 source frames per second of playback. A live source delivering 48,000 would build up 16,000 frames per second. A duration of 0.8 needs 60,000 frames per second and would exhaust any finite reserve. Use a seekable or buffered source that can supply the requested rate, or limit live duration changes to the available buffer.
 
 | Stream mode | Default delay at 48 kHz | Original delay at 48 kHz |
 | --- | ---: | ---: |
 | `Standard` | 5,696 frames (118.7 ms) | 6,513 frames (135.7 ms) |
+| `Live` | 1,440 frames (30 ms) | 1,440 frames (30 ms) |
 | `PitchOnly` | 3,284 frames (68.4 ms) | 4,389 frames (91.4 ms) |
 | `Sustained` | 22,080 frames (460 ms) | 22,897 frames (477 ms) |
 
-Use `Standard` for mixes and vocals. `PitchOnly` fixes duration at 1 and allows pitch automation. Its monitoring delay is still audible. `Sustained` separates closely spaced steady notes with an eightfold longer analysis window. It costs more CPU and can blur fast changes.
+Both `Live` and `PitchOnly` require duration 1 and allow pitch automation. At 48 kHz, `Live` keeps the 4,096-point FFT and uses 2,048 past frames and 936 frames from the analysis centre onward. It isolates strong attacks after about 6 ms and checks the bass later to decide how long to preserve the start of a kick. It runs more transforms per second than `PitchOnly`. For deep bass, sustained notes or octave shifts, compare both modes. `Live` can introduce more level variation or change the body of a kick.
 
-The default, `flect::Lookahead::Reduced`, keeps the same analysis windows and buffers less future audio. This can change how the stream handles nearby attacks. To keep the earlier delay and attack timing, pass `flect::Lookahead::Original` as the fifth constructor argument.
+Use `Standard` for mixes and vocals with duration changes. `Sustained` separates closely spaced steady notes with an eightfold longer analysis window. It costs more CPU and can blur fast changes.
+
+For `Standard`, `PitchOnly` and `Sustained`, the default `flect::Lookahead::Reduced` keeps the same analysis windows and buffers less future audio. This can change how the stream handles nearby attacks. To keep the earlier delay and attack timing, pass `flect::Lookahead::Original` as the fifth constructor argument.
 
 ```cpp
 flect::Stream player(48000, 2, {1.35, -3}, flect::StreamMode::Standard,
                      flect::Lookahead::Original);
 ```
 
-Use `latency()` at the actual sample rate. The values above exclude device and host buffers.
+`Live` uses the same delay for both lookahead settings. Use `latency()` at the actual sample rate. The interpolation filter can bring the delay above 30 ms at lower rates. The values above exclude device and host buffers.
 
 The stream preallocates its rings, FFT state and interpolation table. It processes on the calling thread. Work varies with the requested frame counts, sample rate, pitch and analysis window. A small callback can contain a complete FFT. Priming and draining very short sources can also concentrate work in one call. Measure your host's worst callback time with the intended block size and channel count.
 

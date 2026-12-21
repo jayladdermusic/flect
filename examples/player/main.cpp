@@ -41,7 +41,7 @@ public:
 
 // Fixed-rate live input. Put startup silence before the first valid samples.
 class LivePitch {
-    flect::Stream stream{rate, 1, {1, 4}, flect::StreamMode::PitchOnly};
+    flect::Stream stream{rate, 1, {1, 4}, flect::StreamMode::Live};
 
 public:
     size_t delay() const noexcept { return stream.latency(); }

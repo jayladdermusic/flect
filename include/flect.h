@@ -17,7 +17,8 @@ struct Settings {
 // Offline processing. Invalid input throws std::invalid_argument.
 Audio render(const Audio& source, double sampleRate, Settings settings = {});
 
-enum class StreamMode { Standard, PitchOnly, Sustained };
+// PitchOnly and Live require duration 1. Live reduces monitoring delay.
+enum class StreamMode { Standard, PitchOnly, Sustained, Live };
 enum class Lookahead { Reduced, Original };
 
 struct Frames {
@@ -32,6 +33,7 @@ public:
            StreamMode mode = StreamMode::Standard);
     // The four-argument constructor uses Reduced. Original keeps the
     // earlier stream's buffer length and attack detection horizon.
+    // Live uses one fixed delay with either lookahead setting.
     Stream(double sampleRate, unsigned channels, Settings initial,
            StreamMode mode, Lookahead lookahead);
     ~Stream();
