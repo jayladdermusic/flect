@@ -4,7 +4,7 @@ project(Flect VERSION 0.1.0 LANGUAGES CXX)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
-add_library(flect STATIC src/stretch.cpp src/stream.cpp)
+add_library(flect STATIC src/stretch.cpp src/stream.cpp src/granular.cpp src/pad.cpp)
 add_library(Flect::flect ALIAS flect)
 target_compile_features(flect PRIVATE cxx_std_20 PUBLIC cxx_std_14)
 target_compile_options(flect PRIVATE -Wall -Wextra -Wpedantic)

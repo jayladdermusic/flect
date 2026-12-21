@@ -98,6 +98,73 @@ The stream preallocates its rings, FFT state and interpolation table. It process
 
 The stream tracks input, stretched audio and output on separate clocks. It removes short bursts from the analysis signal and restores each once at the new time. Crisp detects smaller rises than Smooth. A linked gain envelope uses about 1 ms of lookahead to keep sample peaks within full scale. Leave headroom for intersample peaks.
 
+### Granular and Pad
+
+Use `flect::Granular` to stretch a clip or create fragments and clouds from incoming audio. Use `flect::Pad` to sustain the tones in a short sound. For both processors, `process` reads and writes the same number of frames. Feed silence after the source to hear the tail.
+
+```cpp
+flect::Granular grains(48000, 2, {100, 4, 0});
+flect::Pad pad(48000, 2);
+
+void processPad(const float* left, const float* right, std::size_t frames,
+                float* outLeft, float* outRight, bool hold) {
+    const float* input[] = {left, right};
+    float* output[] = {outLeft, outRight};
+    flect::PadSettings settings;
+    settings.freeze = hold;
+    pad.setSettings(settings);
+    pad.process(input, frames, output);
+}
+```
+
+Construct and destroy each processor outside the callback. Use one processing thread per instance and separate planar buffers. For stereo output from a mono source, pass the same input pointer twice. Both processors accept one or two channels at 8 to 192 kHz. Invalid constructor arguments throw `std::invalid_argument`. Call `setSettings` before a block. Invalid targets return `false` and leave the previous settings in place. See the [header](include/flect.h) for ranges and defaults. Call `reset()` to clear the sound and keep the last target.
+
+#### Granular Stretch
+
+Use `Granular::stretch` with a clip in memory. This example doubles the duration at the original pitch.
+
+```cpp
+flect::Granular player(48000, 2);
+
+void startClip() {
+    player.reset();
+    player.setStretchSettings({2, 0, 80, 0.2, 0.1});
+}
+
+std::size_t playClip(const float* const* clip, std::size_t frames,
+                     float* const* output, std::size_t capacity) {
+    return player.stretch(clip, frames, output, capacity);
+}
+```
+
+Pass the same full clip and frame count on each call. The player advances its own position and returns the number of frames written. With positive capacity, zero means playback has finished. Call `reset()` before playing another clip.
+
+Call `setStretchSettings` between blocks to automate playback without resetting the clip. Invalid settings return `false` and leave the previous target in place.
+
+- `duration` sets output length relative to clip length, from 0.25 to 16. For tempo changes, divide the source BPM by the target BPM.
+- `semitones` shifts pitch by up to an octave in either direction.
+- `sizeMs` sets the nominal grain length from 2 to 400 ms. Small grains give a fine buzz at deep slowdowns. Larger grains repeat longer fragments.
+- `timingVariation` varies the interval between grains. At 0, grains start at regular intervals. At 1, each interval can vary by up to 45%.
+- `positionVariation` scatters the read positions around the playhead. Raise it while keeping `timingVariation` at 0 to change the sound on a steady pulse. Both controls range from 0 to 1 and keep the channels together.
+
+Grains crossfade continuously. Changes take effect as new grains start, so longer grains respond more slowly. At the original duration and pitch, the player preserves samples within full scale. At clip edges, grains reflect back into the available audio.
+
+#### Granular fragments and freeze
+
+Use `Granular::process` with incoming audio and `setSettings` to control it.
+
+`sizeMs` sets each grain's duration. `density` sets the main pulse in grains per second. The `grains` example plays 100 ms grains four times per second, leaving about 150 ms between grains. Lengthening them past 250 ms makes the main grains overlap.
+
+`overlap` adds quieter grains on a separate clock. At 0.5 it adds two grains per grain duration, or 20 per second for 100 ms grains. This keeps the background density steady as you change size. The processor limits playback to 32 simultaneous grains.
+
+`positionMs` moves the end of each source slice into the past. `sprayMs` adds a random delay up to that amount. `semitones` shifts pitch and `spread` varies the pan per grain. Controls smooth over about 20 ms. Active grains finish at their original pitch and length. Playback waits for enough input to read the first grain. `freeze` stops recording while new grains continue to play from the buffer. With little or no spray, repeated grains can reinforce or cancel each other.
+
+#### Pad
+
+Pad tracks strong frequencies across both channels and sustains up to 96 tones. It adds quiet upper harmonics to low notes. `attackMs` controls the swell. `decaySeconds` sets the time for a held level to fall by 60 dB after excitation stops. Set `freeze` after feeding the source to ignore new input and hold the sound indefinitely. Clear it to resume capture and decay.
+
+`motion` varies the level, phase and colour of individual tones. `spread` controls stereo width. Pad can merge close notes or hold several notes from a moving phrase. Very short bass sounds give less precise tuning. At 48 kHz, Pad analyses 8,192 frames every 2,048 frames. A small callback can contain a full transform.
+
 ## Render a file
 
 For offline C++ processing, pass one vector per channel to `flect::render` on a worker thread. It allocates buffers for the source, intermediate stretch and output.

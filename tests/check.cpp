@@ -289,6 +289,77 @@ void kickTiming() {
     }
 }
 
+void grainStretch() {
+    constexpr int rate = 48000;
+    flect::Granular grains(rate,2);
+    std::vector<float> source(24013);
+    for (size_t i = 0; i < source.size(); ++i)
+        source[i] = .25*std::sin(tau*220*i/rate)+.1*std::cos(tau*1457*i/rate);
+    auto stretch = [&](flect::GrainStretchSettings s, size_t frames, size_t block) {
+        require(grains.setStretchSettings(s), "Rejected grain stretch settings");
+        grains.reset();
+        const float* input[] = {source.data(),source.data()};
+        size_t expected = std::max(1LL,std::llround(frames*s.duration));
+        Audio result(2,std::vector<float>(expected+block));
+        size_t total = 0;
+        while (total <= expected) {
+            float* output[] = {result[0].data()+total,result[1].data()+total};
+            size_t count = grains.stretch(input,frames,output,block);
+            if (!count) break;
+            total += count;
+        }
+        require(total == expected && result[0] == result[1], "Granular stretch drifted in time or stereo");
+        result[0].resize(total);
+        return result[0];
+    };
+    require(stretch({1,0,2,1,1},source.size(),113) == source, "Neutral stretch changed samples");
+    require(stretch({},1,64)[0] == source[0], "Granular stretch lost a short clip");
+    auto stretched = stretch({3,4,80,0,0},source.size(),97);
+    require(stretched == stretch({3,4,80,0,0},source.size(),512), "Granular stretch depends on block size");
+    auto timing = stretch({3,4,80,1,0},source.size(),97);
+    auto position = stretch({3,4,80,0,1},source.size(),97);
+    require(stretched != timing && stretched != position && timing != position,
+            "Grain timing and position must vary independently");
+    auto octave = stretch({.5,12},source.size(),128);
+    require(amplitude(octave,440,rate) > .22, "Granular octave shift lost pitch");
+}
+
+void soundDesign() {
+    constexpr int rate = 48000;
+    std::vector<float> signal(rate*3), result(signal.size());
+    const float* in = signal.data();
+    float* out = result.data();
+    for (size_t i = 0; i < signal.size(); ++i)
+        signal[i] = .25*std::sin(tau*220*i/rate);
+
+    flect::GranularSettings g{80,4,0,0,0,0,0};
+    flect::Granular grains(rate,1,g);
+    auto coverage = [&] {
+        grains.process(&in,signal.size(),&out);
+        return std::count_if(result.begin()+rate,result.end(),
+                             [](float x) { return std::abs(x) > .005; });
+    };
+    auto sparse = coverage();
+    require(sparse > rate*.4 && sparse < rate*.7, "Wrong grain duration or rate");
+    g.overlap = 1;
+    require(grains.setSettings(g) && coverage() > rate*1.8, "Missing grain overlap");
+    g.freeze = true;
+    std::fill(signal.begin(),signal.end(),0);
+    g.overlap = 0;
+    require(grains.setSettings(g) && std::abs(coverage()-sparse) < rate*.02, "Grain freeze lost its source");
+    grains.reset();
+    require(coverage() == 0, "Grain reset leaked history");
+
+    flect::Pad pad(rate,1,{250,60,0,0});
+    for (int i = 0; i < rate/3; ++i) signal[i] = .25*std::sin(tau*55*i/rate);
+    pad.process(&in,signal.size(),&out);
+    require(amplitude(result,55,rate) > .12, "Pad lost the bass pitch or sustain");
+    pad.reset();
+    std::fill(signal.begin(),signal.end(),0);
+    pad.process(&in,signal.size(),&out);
+    for (float x : result) require(x == 0, "Pad reset leaked history");
+}
+
 void aliasing() {
     constexpr int rate = 48000;
     Audio source(1, std::vector<float>(rate));
@@ -307,6 +378,8 @@ int main(int argc, char** argv) {
             live(flect::StreamMode::PitchOnly);
             live(flect::StreamMode::Live);
             monitor();
+            soundDesign();
+            grainStretch();
             noteUnderAttack(false);
             noteUnderAttack(true);
         }

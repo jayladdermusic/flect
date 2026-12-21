@@ -57,4 +57,68 @@ private:
     struct State;
     std::unique_ptr<State> state;
 };
+
+// Granular::stretch plays a complete clip at an independent tempo and pitch.
+struct GrainStretchSettings {
+    double duration = 1;            // 0.25 to 16 times the original length
+    double semitones = 0;           // -12 to 12
+    double sizeMs = 80;             // 2 to 400
+    double timingVariation = 0.2;   // 0 to 1
+    double positionVariation = 0.1; // 0 to 1
+};
+
+// Granular::process and Pad::process return one frame per input frame.
+// Pass silence to play out a tail. Freeze retains the captured material.
+struct GranularSettings {
+    double sizeMs = 120;       // 15 to 400
+    double density = 6;        // 0.5 to 48 triggers per second
+    double overlap = 0.25;     // 0 to 1 adds up to four concurrent grains
+    double positionMs = 0;     // 0 to 2000 before the write head
+    double sprayMs = 80;       // 0 to 1000 of additional random delay
+    double semitones = 0;      // -12 to 12
+    double spread = 0.6;       // 0 to 1
+    bool freeze = false;
+};
+
+struct PadSettings {
+    double attackMs = 350;     // 20 to 4000
+    double decaySeconds = 30;  // 1 to 180 for a 60 dB drop
+    double motion = 0.5;       // 0 to 1
+    double spread = 0.8;       // 0 to 1
+    bool freeze = false;
+};
+
+class Granular {
+public:
+    Granular(double sampleRate, unsigned channels, GranularSettings initial = {});
+    ~Granular();
+
+    // Change settings between blocks. Invalid targets leave playback unchanged.
+    bool setStretchSettings(GrainStretchSettings target) noexcept;
+    // Pass the same complete clip on every call. Returns frames written,
+    // or zero at the end. Reset before switching clips.
+    std::size_t stretch(const float* const* clip, std::size_t frames,
+                        float* const* output, std::size_t capacity) noexcept;
+
+    bool setSettings(GranularSettings target) noexcept;
+    void reset() noexcept;
+    void process(const float* const* input, std::size_t frames, float* const* output) noexcept;
+
+private:
+    struct State;
+    std::unique_ptr<State> state;
+};
+
+class Pad {
+public:
+    Pad(double sampleRate, unsigned channels, PadSettings initial = {});
+    ~Pad();
+    bool setSettings(PadSettings target) noexcept;
+    void reset() noexcept;
+    void process(const float* const* input, std::size_t frames, float* const* output) noexcept;
+
+private:
+    struct State;
+    std::unique_ptr<State> state;
+};
 }
