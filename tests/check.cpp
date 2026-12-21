@@ -232,6 +232,32 @@ void drumOverBass() {
     require(stretched > 25, "Drum energy leaked ahead of the attack");
 }
 
+void noteUnderAttack(bool stereo) {
+    // Doubling the duration puts the held tone out of phase at the
+    // attack. A new sound on either channel must not cancel the tone.
+    constexpr int rate = 48000, hit = rate/2;
+    const int frequency = stereo ? 501 : 331;
+    Audio source(stereo ? 2 : 1, std::vector<float>(rate));
+    for (int i = 0; i < rate; ++i) {
+        double t = (i-hit)/double(rate);
+        source[0][i] = 0.25*std::sin(tau*frequency*i/rate);
+        if (t < 0) continue;
+        if (stereo) source[1][i] = 0.42*std::sin(tau*500*t);
+        else source[0][i] += 0.034*std::sin(tau*5000*t)*std::exp(-t/0.007);
+    }
+    for (auto mode : {flect::Slowdown::Smooth, flect::Slowdown::Crisp}) {
+        auto result = renderAudio(source, rate, {2, 0, mode});
+        for (int start = 2*hit-624; start <= 2*hit; start += 48) {
+            double energy = 0;
+            for (int j = 0; j < 144; ++j) {
+                double sample = result[0][start+j];
+                energy += sample*sample;
+            }
+            require(energy/144 > 0.02, "Sustained note dropped out under an attack");
+        }
+    }
+}
+
 void kickTiming() {
     constexpr int rate = 48000, hit = 17323;
     Audio source(1, std::vector<float>(rate));
@@ -281,6 +307,8 @@ int main(int argc, char** argv) {
             live(flect::StreamMode::PitchOnly);
             live(flect::StreamMode::Live);
             monitor();
+            noteUnderAttack(false);
+            noteUnderAttack(true);
         }
         notes();
         vibrato(8, flect::Slowdown::Smooth);

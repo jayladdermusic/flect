@@ -59,13 +59,16 @@ struct Interpolator {
 struct Position {
     double output = 0, middle = 0;
     bool crisp = false;
+    bool stretching = false;
 };
 
 struct Hit {
     Index x = 0;
     double y = 0;
     bool kick = false;
+    bool sustained = false;
     double full = 0;
+    double edgeGain = 1;
 };
 
 struct Energy {
@@ -80,6 +83,25 @@ struct Detector {
     std::array<Hit, 32> hits{};
     size_t count = 0;
     double lastClick = 0;
+
+    // A small attack can land on a ringing note. Look for a similar
+    // 10 ms waveform before the edge, allowing for the note's period.
+    // The detector already has 27 ms of future audio in Standard mode.
+    bool continuesAcross(const Audio& audio, Index edge, double tolerance) const {
+        const int stride = std::max(1, ms/8);
+        for (int lag = 12*ms; lag <= 22*ms; lag += stride) {
+            double difference = 0, power = 0;
+            for (const auto& channel : audio) {
+                for (int j = 2*ms; j < 12*ms; j += stride) {
+                    const double a = channel[edge+j], b = channel[edge+j-lag];
+                    difference += (a-b)*(a-b);
+                    power += a*a + b*b;
+                }
+            }
+            if (difference < tolerance*power) return true;
+        }
+        return false;
+    }
 
     // Live splits strong edges after six blocks, once the four-millisecond
     // taper and smoothing kernel fit. Refine the hold when the bass arrives.
@@ -137,7 +159,8 @@ struct Detector {
         }
         const Index start = at-(t-first);
         const Index edge = steepestEdge(audio, start, start+ms);
-        bool kick = !live && isKick(audio, edge, rate, !strong);
+        const Attack attack = live ? Attack{} : classifyAttack(audio,edge,rate,!strong);
+        const bool kick = attack.kick;
         if (!strong && !kick) return;
         double high = now.high+level(1).high+level(2).high;
         double full = now.full+level(1).full+level(2).full;
@@ -146,8 +169,16 @@ struct Detector {
         // bass check. Only the most recent hit still needs classification.
         if (live) lastClick = clickEnergy(audio,edge,ms);
         Index x = first+edge-start;
-        hits[count++ % hits.size()] = {x, times[x % times.size()].middle, kick,
-                                     std::clamp(1.0-3*peak.full/now.full,0.0,1.0)};
+        const auto& position = times[x % times.size()];
+        const double body = std::clamp(1.0-3*peak.full/now.full,0.0,1.0);
+        // Another instrument can mask part of a held note. Allow a weaker
+        // match unless the bass or treble suggests a drum attack.
+        const double tolerance = !attack.bassHeavy && high < 4*prior.high ? 0.68 : 0.55;
+        const bool sustained = position.stretching && !kick && body <= 0.5
+                            && high < 10*prior.high && continuesAcross(audio,edge,tolerance);
+        const double gain = sustained
+            ? std::clamp((high/(prior.high+1e-14)-1.25)/1.15,0.0,1.0) : 1.0;
+        hits[count++ % hits.size()] = {x, position.middle, kick, sustained, sustained ? 0 : body, gain};
     }
 };
 
@@ -234,7 +265,7 @@ struct Ramp {
 struct Stream::State {
     double rate;
     PeakGuard peaks;
-    const bool live;
+    const bool live, standard;
     // Number of input frames required from the analysis centre onward.
     const int future;
     // maxStride bounds input frames per intermediate sample.
@@ -257,7 +288,7 @@ struct Stream::State {
 
     State(double rate, unsigned channels, Settings initial, StreamMode mode, int order, Lookahead lookahead)
         : rate(rate), peaks(std::lround(.001*rate)),
-          live(mode == StreamMode::Live),
+          live(mode == StreamMode::Live), standard(mode == StreamMode::Standard),
           future(live ? evenFrames(.0195*rate) : 1 << (order-1)),
           maxStride(live || mode == StreamMode::PitchOnly ? 2 : 8),
           hop(live ? evenFrames(.0018*rate) : 1 << (order-(mode == StreamMode::Sustained ? 7 : 5))),
@@ -344,7 +375,9 @@ struct Stream::State {
         double increment = d-error;
         double total = now.output+increment;
         error = (total-now.output)-increment;
-        double advance = d*pitch.tick()-pitchError;
+        const double step = pitch.tick();
+        now.stretching = standard && d > 1 && step == 1;
+        double advance = d*step-pitchError;
         double middle = now.middle+advance;
         pitchError = (middle-now.middle)-advance;
         times[(pos+1)&(size-1)] = {total, middle};
@@ -355,7 +388,8 @@ struct Stream::State {
     // analysis window. A rise out of silence also carries the low band.
     void split(const Hit& hit) {
         const int width = int(taper.size());
-        const int r = std::max(1,int(rate*.00025));
+        if (hit.edgeGain == 0) return;
+        const int r = std::max(1,int(rate*(hit.sustained ? .00010 : .00025)));
         for (size_t c = 0; c < source.size(); ++c) {
             auto& row = source[c];
             const float* centre = row.data()+size+(hit.x & (size-1));
@@ -365,7 +399,8 @@ struct Stream::State {
                 sum += centre[j+r];
                 int k = (hit.x+j)&(size-1);
                 float low = sum/(2*r+1);
-                bursts[c][k] = (centre[j]-low*(1-hit.full))*taper[std::min(width-1,std::abs(j))];
+                bursts[c][k] = hit.edgeGain*(centre[j]-low*(1-hit.full))
+                             * taper[std::min(width-1,std::abs(j))];
                 sum -= centre[j-r];
             }
             for (int j = -width; j < width; ++j) {
@@ -398,7 +433,8 @@ struct Stream::State {
         double limit = guard*std::abs(1-1/ratio)*std::min(1.0,ratio);
         if (std::abs(offset) > hold)
             correction = std::clamp(correction,-limit,limit)*(1-u*u*(3-2*u));
-        dry = std::clamp(2.0-std::abs(offset)/hold*2,0.0,1.0);
+        // Resetting phase here can briefly cancel a sustained note.
+        if (!hit->sustained) dry = std::clamp(2.0-std::abs(offset)/hold*2,0.0,1.0);
         return std::llround(x+correction);
     }
 
@@ -407,6 +443,7 @@ struct Stream::State {
         int width = int(taper.size());
         for (unsigned j = 0; j < std::min<size_t>(detector.count,detector.hits.size()); ++j) {
             const Hit& hit = detector.hits[j];
+            if (hit.edgeGain == 0) continue;
             Index at = std::llround(hit.y);
             Index stop = std::min(first+hop,at+width);
             for (Index y = std::max(first,at-width); y < stop; ++y) {

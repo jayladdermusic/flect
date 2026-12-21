@@ -28,13 +28,18 @@ inline double clickEnergy(const Audio& source, Index at, Index ms) {
     return sum;
 }
 
+struct Attack {
+    bool kick = false;
+    bool bassHeavy = false;
+};
+
 // Look for a short bright edge followed by a rise in bass energy. Measuring
 // the two separately avoids treating every consonant as a kick.
-inline bool isKick(const Audio& source, Index at, double rate, bool strict = false,
-                   std::optional<double> savedClick = {}) {
+inline Attack classifyAttack(const Audio& source, Index at, double rate, bool strict,
+                             std::optional<double> savedClick = {}) {
     const Index ms = std::lround(0.001*rate);
     const Index start = at-24*ms, end = at+26*ms;
-    if (start < 1 || end >= Index(source[0].size())) return false;
+    if (start < 1 || end >= Index(source[0].size())) return {};
     const double click = savedClick ? *savedClick : clickEnergy(source,at,ms);
     double tail = 0, before = 0, low = 0, full = 0;
     const Index width = 2*ms;
@@ -56,7 +61,13 @@ inline bool isKick(const Audio& source, Index at, double rate, bool strict = fal
     }
     const double share = strict ? 0.56 : 0.48;
     const double rise = strict ? 2.25 : 1.15;
-    return low > share*full && low > rise*before && click*14 > 4*2.7*tail;
+    const bool kick = low > share*full && low > rise*before && click*14 > 4*2.7*tail;
+    return {kick, low > 0.36*full};
+}
+
+inline bool isKick(const Audio& source, Index at, double rate, bool strict = false,
+                   std::optional<double> savedClick = {}) {
+    return classifyAttack(source,at,rate,strict,savedClick).kick;
 }
 
 inline Index steepestEdge(const Audio& source, Index first, Index end) {
